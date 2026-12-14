@@ -1261,12 +1261,12 @@ private fun DrawScope.drawSlippyTiles(
     }
 }
 
-private data class ParentTileSlice(
+internal data class ParentTileSlice(
     val bitmap: Bitmap,
     val srcRect: Rect
 )
 
-private class OsmTileRepository(
+internal class OsmTileRepository(
     context: Context,
     private val onTileLoaded: () -> Unit,
     private val onTileFailed: () -> Unit
@@ -1369,7 +1369,15 @@ private class OsmTileRepository(
                         if (bytes != null && bytes.isNotEmpty()) {
                             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                             if (bmp != null) {
-                                runCatching { diskFile.writeBytes(bytes) }
+                                runCatching {
+                                    val temporary = File.createTempFile("tile_", ".tmp", cacheDir)
+                                    try {
+                                        temporary.writeBytes(bytes)
+                                        temporary.renameTo(diskFile)
+                                    } finally {
+                                        temporary.delete()
+                                    }
+                                }
                                 return bmp
                             }
                         }
