@@ -368,8 +368,14 @@ class NavigationNetworkService(
                     val road = current.optString("name")
                     val message = maneuverText(type, modifier, road, exit)
                     if (message.isNotBlank()) {
-                        steps += RouteStep(loc.getDouble(1), loc.getDouble(0),
-                            message, current.optDouble("distance", 0.0))
+                        steps += RouteStep(
+                            loc.getDouble(1), loc.getDouble(0),
+                            message, current.optDouble("distance", 0.0),
+                            maneuverType = type,
+                            maneuverModifier = modifier,
+                            roadName = road,
+                            roundaboutExit = exit
+                        )
                     }
                 }
             }

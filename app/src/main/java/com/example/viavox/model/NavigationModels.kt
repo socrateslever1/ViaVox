@@ -14,7 +14,13 @@ data class RouteStep(
     val latitude: Double,
     val longitude: Double,
     val instruction: String,
-    val distanceMeters: Double
+    val distanceMeters: Double,
+    // Structured OSRM maneuver, kept so Android Auto can draw the real
+    // turn arrow instead of text only. Empty on legacy saved routes.
+    val maneuverType: String = "",
+    val maneuverModifier: String = "",
+    val roadName: String = "",
+    val roundaboutExit: Int = 0
 )
 
 /** Route geometry is decoded from the routing provider, never a straight line. */

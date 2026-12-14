@@ -1,6 +1,9 @@
 package com.example.viavox.car
 
 import android.content.Context
+import android.content.res.Configuration
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -27,6 +30,17 @@ internal class CarMapSurface(context: Context, private val scope: CoroutineScope
     private var visible = Rect()
     private var stable = Rect()
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val nightTilePaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        // Same local night filter the phone map uses when no CARTO key is
+        // configured: invert the light OSM tiles instead of a dark layer.
+        colorFilter = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
+            -0.70f, 0f, 0f, 0f, 204f,
+            0f, -0.70f, 0f, 0f, 206f,
+            0f, 0f, -0.70f, 0f, 215f,
+            0f, 0f, 0f, 1f, 0f
+        )))
+    }
+    private val appContext = context.applicationContext
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val cartoKey = context.getSharedPreferences("viavox_prefs", Context.MODE_PRIVATE)
         .getString("carto_basemaps_key", "").orEmpty()
@@ -80,8 +94,18 @@ internal class CarMapSurface(context: Context, private val scope: CoroutineScope
         }
     }
 
+    private fun isDarkNow(): Boolean {
+        val hostNight = (appContext.resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val now = java.time.LocalTime.now()
+        return CarNightModePolicy.isDark(hostNight, now.hour, now.minute)
+    }
+
     private fun draw(canvas: Canvas) {
-        canvas.drawColor(Color.rgb(230, 235, 237))
+        val dark = isDarkNow()
+        canvas.drawColor(
+            if (dark) Color.rgb(14, 27, 42) else Color.rgb(230, 235, 237)
+        )
         val bounds = Rect(0, 0, canvas.width, canvas.height)
         val usable = Rect(if (!stable.isEmpty) stable else if (!visible.isEmpty) visible else bounds)
         if (!usable.intersect(bounds)) usable.set(bounds)
@@ -116,11 +140,13 @@ internal class CarMapSurface(context: Context, private val scope: CoroutineScope
             val top = (ty * 256.0 + originY).toFloat()
             val dest = RectF(left, top, left + 256f, top + 256f)
             val wrapped = Math.floorMod(tx, count)
-            val bitmap = tiles.getTileOrRequest("light", zoom, wrapped, ty, scope)
-            if (bitmap != null) canvas.drawBitmap(bitmap, null, dest, bitmapPaint)
+            val style = if (dark) "dark" else "light"
+            val tilePaint = if (dark && cartoKey.isBlank()) nightTilePaint else bitmapPaint
+            val bitmap = tiles.getTileOrRequest(style, zoom, wrapped, ty, scope)
+            if (bitmap != null) canvas.drawBitmap(bitmap, null, dest, tilePaint)
             else {
-                val parent = tiles.findParentTile("light", zoom, wrapped, ty)
-                if (parent != null) canvas.drawBitmap(parent.bitmap, parent.srcRect, dest, bitmapPaint)
+                val parent = tiles.findParentTile(style, zoom, wrapped, ty)
+                if (parent != null) canvas.drawBitmap(parent.bitmap, parent.srcRect, dest, tilePaint)
                 else missing = true
             }
         }
