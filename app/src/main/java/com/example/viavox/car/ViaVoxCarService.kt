@@ -14,7 +14,9 @@ class ViaVoxCarService : CarAppService() {
             .build()
 
     override fun onCreateSession(): Session = object : Session() {
-        override fun onCreateScreen(intent: Intent): Screen =
-            ViaVoxCarScreen(carContext)
+        override fun onCreateScreen(intent: Intent): Screen {
+            lifecycle.addObserver(CarNavigationHost(carContext))
+            return ViaVoxCarScreen(carContext)
+        }
     }
 }

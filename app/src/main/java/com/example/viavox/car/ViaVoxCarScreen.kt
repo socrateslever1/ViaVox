@@ -3,6 +3,7 @@ package com.example.viavox.car
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import androidx.car.app.AppManager
 import androidx.car.app.CarContext
 import androidx.car.app.CarToast
 import androidx.car.app.Screen
@@ -12,13 +13,16 @@ import androidx.car.app.model.Pane
 import androidx.car.app.model.PaneTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
+import androidx.car.app.navigation.model.NavigationTemplate
+import androidx.car.app.navigation.model.RoutingInfo
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
 import androidx.car.app.model.CarIcon
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.example.viavox.data.TrackingRepository
-import com.example.viavox.model.ScanDirection
+import com.example.viavox.model.TrackingState
+import com.example.viavox.service.ActiveNavigationState
 import com.example.viavox.service.ActiveNavigationRepository
 import com.example.viavox.service.ViaVoxTrackingService
 import kotlinx.coroutines.CoroutineScope
@@ -27,37 +31,53 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 
 internal class ViaVoxCarScreen(context: CarContext) : Screen(context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var updates: Job? = null
-    private var dashboard = CarDashboardPolicy.from(
-        TrackingRepository.state.value, ActiveNavigationRepository.state.value
-    )
+    private var gps = TrackingRepository.state.value
+    private var nav = ActiveNavigationRepository.state.value
+    private var dashboard = CarDashboardPolicy.from(gps, nav)
+    private val map = CarMapSurface(context, scope)
+    private val appManager = context.getCarService(AppManager::class.java)
 
     init {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 updates?.cancel()
+                appManager.setSurfaceCallback(map)
                 updates = scope.launch {
-                    combine(TrackingRepository.state, ActiveNavigationRepository.state,
-                        CarDashboardPolicy::from).distinctUntilChanged().collect {
-                        dashboard = it
+                    combine(TrackingRepository.state, ActiveNavigationRepository.state) { g, n ->
+                        g to n
+                    }.collect { (g, n) ->
+                        gps = g
+                        nav = n
+                        dashboard = CarDashboardPolicy.from(g, n)
+                        map.render()
                         invalidate()
-                        // Avoid flooding the host with individual GPS fixes.
                         delay(1000)
                     }
                 }
             }
-            override fun onStop(owner: LifecycleOwner) { updates?.cancel(); updates = null }
-            override fun onDestroy(owner: LifecycleOwner) { scope.cancel() }
+            override fun onStop(owner: LifecycleOwner) {
+                updates?.cancel()
+                updates = null
+                appManager.setSurfaceCallback(null)
+                map.release()
+            }
+            override fun onDestroy(owner: LifecycleOwner) {
+                map.release()
+                scope.cancel()
+            }
         })
     }
 
     override fun onGetTemplate(): Template {
+        if (nav.navigating && nav.route != null && !gps.config.isWalking())
+            return navigationTemplate()
         val pane = Pane.Builder()
             .addRow(Row.Builder().setTitle("Localização").addText(dashboard.position.take(160))
                 .addText(dashboard.speed).build())
@@ -79,6 +99,28 @@ internal class ViaVoxCarScreen(context: CarContext) : Screen(context) {
             }.build())
         return PaneTemplate.Builder(pane.build()).setTitle("ViaVox")
             .setHeaderAction(Action.APP_ICON).setActionStrip(actions.build()).build()
+    }
+
+    private fun navigationTemplate(): Template {
+        val step = CarNavigationModels.step(gps, nav)
+        val info = RoutingInfo.Builder()
+        if (step == null) info.setLoading(true)
+        else info.setCurrentStep(step, CarNavigationModels.distance(nav.metersToStep))
+        val actions = ActionStrip.Builder()
+            .addAction(Action.Builder().setTitle("Encerrar").setOnClickListener {
+                runCommand { ViaVoxTrackingService.stopNavigation(carContext) }
+            }.build())
+            .addAction(Action.Builder().setIcon(CarIcon.Builder(
+                IconCompat.createWithResource(carContext, android.R.drawable.ic_menu_more)
+            ).build()).setOnClickListener {
+                screenManager.push(CarControlsScreen(carContext))
+            }.build()).build()
+        val builder = NavigationTemplate.Builder().setActionStrip(actions)
+            .setNavigationInfo(info.build())
+        CarNavigationModels.destinationEstimate(gps, nav)?.let {
+            builder.setDestinationTravelEstimate(it)
+        }
+        return builder.build()
     }
 
     private fun locate() {
