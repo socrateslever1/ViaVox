@@ -8,10 +8,12 @@ import androidx.car.app.validation.HostValidator
 
 /** Android Auto projection; the existing foreground service owns GPS and speech. */
 class ViaVoxCarService : CarAppService() {
+    // Sideloaded personal build: the sample allowlist only covers Google
+    // test hosts and can refuse the real car head unit, so accept any host
+    // the user connects to. Revisit with a real allowlist before any
+    // public Play release.
     override fun createHostValidator(): HostValidator =
-        HostValidator.Builder(this)
-            .addAllowedHosts(androidx.car.app.R.array.hosts_allowlist_sample)
-            .build()
+        HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
 
     override fun onCreateSession(): Session = object : Session() {
         override fun onCreateScreen(intent: Intent): Screen {
