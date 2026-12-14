@@ -24,7 +24,8 @@ object CicomMapSelection {
         namePattern.find(name)?.groupValues?.get(1)?.toIntOrNull()
             ?.takeIf { it in numbers }
 
-    fun isManual(selection: String): Boolean = selection.toIntOrNull() in numbers
+    fun isManual(selection: String): Boolean =
+        selection.toIntOrNull()?.let { it in numbers } == true
 
     /**
      * The CICOM that gets the highlight, or null when every sector is shown

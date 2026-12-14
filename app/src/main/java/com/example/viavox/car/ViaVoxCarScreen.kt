@@ -13,6 +13,7 @@ import androidx.car.app.model.Pane
 import androidx.car.app.model.PaneTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
+import androidx.car.app.navigation.model.MapWithContentTemplate
 import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.car.app.navigation.model.RoutingInfo
 import androidx.core.content.ContextCompat
@@ -20,6 +21,8 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.car.app.model.CarIcon
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import com.example.viavox.data.CicomArea
+import com.example.viavox.data.CicomAreas
 import com.example.viavox.data.TrackingRepository
 import com.example.viavox.model.TrackingState
 import com.example.viavox.service.ActiveNavigationState
@@ -33,6 +36,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 
 internal class ViaVoxCarScreen(context: CarContext) : Screen(context) {
@@ -42,9 +46,21 @@ internal class ViaVoxCarScreen(context: CarContext) : Screen(context) {
     private var nav = ActiveNavigationRepository.state.value
     private var dashboard = CarDashboardPolicy.from(gps, nav)
     private val map = CarMapSurface(context, scope)
+    private val cicomWatch = CarCicomAreaWatch()
+    private var cicomAreas: List<CicomArea> = emptyList()
     private val appManager = context.getCarService(AppManager::class.java)
 
     init {
+        // Sector geometry for pinning the opening CICOM on the car map.
+        scope.launch(Dispatchers.IO) {
+            val loaded = CicomAreas.load(carContext)
+            withContext(Dispatchers.Main.immediate) {
+                cicomAreas = loaded
+                map.cicomAreas = loaded
+                map.render()
+                invalidate()
+            }
+        }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 updates?.cancel()
@@ -56,6 +72,7 @@ internal class ViaVoxCarScreen(context: CarContext) : Screen(context) {
                         gps = g
                         nav = n
                         dashboard = CarDashboardPolicy.from(g, n)
+                        updateCicomWatch(g)
                         map.render()
                         invalidate()
                         delay(1000)
@@ -79,6 +96,8 @@ internal class ViaVoxCarScreen(context: CarContext) : Screen(context) {
         if (nav.navigating && nav.route != null && !gps.config.isWalking())
             return navigationTemplate()
         val pane = Pane.Builder()
+            .addRow(Row.Builder().setTitle("Área da CICOM").addText(cicomStatusText())
+                .build())
             .addRow(Row.Builder().setTitle("Localização").addText(dashboard.position.take(160))
                 .addText(dashboard.speed).build())
             .addRow(Row.Builder().setTitle("Navegação").addText(dashboard.guidance.take(160))
@@ -92,13 +111,84 @@ internal class ViaVoxCarScreen(context: CarContext) : Screen(context) {
             .addAction(Action.Builder().setTitle("Destinos").setOnClickListener {
                 screenManager.push(CarDestinationScreen(carContext))
             }.build())
+        if (cicomWatch.current != null && cicomWatch.current != cicomWatch.pinned) {
+            actions.addAction(Action.Builder().setTitle("Fixar CICOM atual")
+                .setOnClickListener {
+                    cicomWatch.repin()?.let { event ->
+                        if (event is CarCicomAreaWatch.Event.Pinned) {
+                            toast("Área da ${event.number}ª CICOM fixada")
+                        }
+                    }
+                    map.pinnedCicom = cicomWatch.pinned
+                    map.driverOutsidePinned = cicomWatch.outside
+                    map.render()
+                    invalidate()
+                }.build())
+        }
+        actions
             .addAction(Action.Builder().setIcon(CarIcon.Builder(
                 IconCompat.createWithResource(carContext, android.R.drawable.ic_menu_more)
             ).build()).setOnClickListener {
                 screenManager.push(CarControlsScreen(carContext))
             }.build())
-        return PaneTemplate.Builder(pane.build()).setTitle("ViaVox")
-            .setHeaderAction(Action.APP_ICON).setActionStrip(actions.build()).build()
+        val content = PaneTemplate.Builder(pane.build()).setTitle("ViaVox")
+            .setHeaderAction(Action.APP_ICON).build()
+        // Open straight on the map of the pinned CICOM when the host
+        // supports it (Car API 7+); older hosts keep the pane dashboard.
+        return if (carContext.carAppApiLevel >= 7) {
+            MapWithContentTemplate.Builder()
+                .setContentTemplate(content)
+                .setActionStrip(actions.build())
+                .build()
+        } else {
+            PaneTemplate.Builder(pane.build()).setTitle("ViaVox")
+                .setHeaderAction(Action.APP_ICON)
+                .setActionStrip(actions.build()).build()
+        }
+    }
+
+    private fun cicomStatusText(): String {
+        val pinned = cicomWatch.pinned
+        val current = cicomWatch.current
+        return when {
+            pinned == null && current == null ->
+                "Aguardando GPS para fixar a área onde você está"
+            pinned == null -> "Você está na área da ${current}ª CICOM"
+            cicomWatch.outside && current != null ->
+                "Você saiu da área da ${pinned}ª CICOM · agora na ${current}ª CICOM"
+            cicomWatch.outside ->
+                "Você saiu da área da ${pinned}ª CICOM"
+            else -> "Você está na área da ${pinned}ª CICOM"
+        }
+    }
+
+    /**
+     * Pins the CICOM where the driver is when the car session opens and
+     * warns by voice and toast when he leaves that area (and on return).
+     */
+    private fun updateCicomWatch(g: TrackingState) {
+        if (cicomAreas.isEmpty() || !CarNavigationModels.hasUsableFix(g)) return
+        val current = CicomAreas.numberAt(cicomAreas, g.latitude, g.longitude)
+        when (val event = cicomWatch.onFix(current)) {
+            is CarCicomAreaWatch.Event.Pinned ->
+                toast("Área da ${event.number}ª CICOM fixada no mapa")
+            is CarCicomAreaWatch.Event.Exited -> {
+                val nowIn = event.current?.let {
+                    " Agora você está na área da ${it}ª CICOM."
+                }.orEmpty()
+                val message = "Atenção: você saiu da área da ${event.pinned}ª CICOM.$nowIn"
+                toast(message)
+                runCommand { ViaVoxTrackingService.announceGuidance(carContext, message) }
+            }
+            is CarCicomAreaWatch.Event.Reentered -> {
+                val message = "Você voltou para a área da ${event.pinned}ª CICOM."
+                toast(message)
+                runCommand { ViaVoxTrackingService.announceGuidance(carContext, message) }
+            }
+            null -> Unit
+        }
+        map.pinnedCicom = cicomWatch.pinned
+        map.driverOutsidePinned = cicomWatch.outside
     }
 
     private fun navigationTemplate(): Template {
