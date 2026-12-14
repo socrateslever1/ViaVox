@@ -14,6 +14,7 @@ import android.util.LruCache
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -55,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -161,9 +164,23 @@ fun OpenStreetMapComponent(
     var showAdminBoundaries by remember {
         mutableStateOf(prefs.getBoolean("map_admin_boundaries", false))
     }
-    var showCicomAreas by remember {
-        mutableStateOf(prefs.getBoolean("map_cicom_areas", false))
+    // CICOM selector, same dynamics as the Cicom project: "auto" highlights
+    // the CICOM the driver is inside, a number highlights that CICOM with a
+    // dark mask over everything outside it, "all" shows every sector and
+    // "off" hides the layer. Migrates the old on/off layer preference.
+    var cicomSelection by remember {
+        mutableStateOf(
+            prefs.getString("map_cicom_selection", null)
+                ?: if (prefs.getBoolean("map_cicom_areas", false)) {
+                    CicomMapSelection.ALL
+                } else {
+                    CicomMapSelection.AUTO
+                }
+        )
     }
+    var cicomMenuExpanded by remember { mutableStateOf(false) }
+    var pendingCicomFit by remember { mutableStateOf<Int?>(null) }
+    val showCicomAreas = cicomSelection != CicomMapSelection.OFF
     var headingUp by remember {
         mutableStateOf(prefs.getBoolean("map_heading_up", true))
     }
@@ -238,6 +255,49 @@ fun OpenStreetMapComponent(
             }
         }
     }
+    // CICOM the driver is inside right now: bounding-box prefilter, then
+    // point-in-ring only for the few sectors that can contain the fix.
+    val currentCicomNumber = remember(cicomPolygons, latitude, longitude, hasLocationFix) {
+        if (!hasLocationFix) null else cicomPolygons.firstOrNull { poly ->
+            poly.cicomNumber != null &&
+                latitude in poly.minLat..poly.maxLat &&
+                longitude in poly.minLon..poly.maxLon &&
+                CicomMapSelection.pointInRing(latitude, longitude, poly.points)
+        }?.cicomNumber
+    }
+    val focusedCicomNumber =
+        CicomMapSelection.focusedNumber(cicomSelection, currentCicomNumber)
+
+    // Manual selection frames the whole CICOM, like fitBounds in the Cicom
+    // project. Runs after the polygons load if they were not parsed yet.
+    LaunchedEffect(pendingCicomFit, cicomPolygons) {
+        val target = pendingCicomFit ?: return@LaunchedEffect
+        val areas = cicomPolygons.filter { it.cicomNumber == target }
+        if (areas.isEmpty()) return@LaunchedEffect
+        followUser = false
+        cameraBearing = 0f
+        val minLat = areas.minOf { it.minLat }
+        val maxLat = areas.maxOf { it.maxLat }
+        val minLon = areas.minOf { it.minLon }
+        val maxLon = areas.maxOf { it.maxLon }
+        cameraLat = (minLat + maxLat) / 2.0
+        cameraLon = (minLon + maxLon) / 2.0
+        cameraZoom = CicomMapSelection.fitZoom(maxLat - minLat, maxLon - minLon)
+        pendingCicomFit = null
+    }
+
+    val selectCicom: (String) -> Unit = { selection ->
+        cicomSelection = selection
+        cicomMenuExpanded = false
+        prefs.edit()
+            .putString("map_cicom_selection", selection)
+            .putBoolean("map_cicom_areas", selection != CicomMapSelection.OFF)
+            .apply()
+        // Only a manual pick moves the camera; "auto" follows the driver.
+        pendingCicomFit = selection.toIntOrNull()
+        if (selection == CicomMapSelection.AUTO) followUser = true
+    }
+
     val areaLabelPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
@@ -599,7 +659,11 @@ fun OpenStreetMapComponent(
                 }
             }
 
-            // 2b. CICOM sectors: culled to the viewport and thinned when zoomed out
+            // 2b. CICOM sectors: culled to the viewport and thinned when
+            // zoomed out. The focused CICOM (where the driver is, or the one
+            // picked in the selector) is amber and thick, the rest dimmed;
+            // a manual pick also darkens everything outside its area, the
+            // same mask as the Cicom project.
             if (showCicomAreas && cicomPolygons.isNotEmpty() && cameraZoom >= 10.5) {
                 val degreesPerPixel = 360.0 / (TILE_SIZE * Math.pow(2.0, cameraZoom.toDouble()))
                 val halfSpan = maxOf(size.width, size.height) * degreesPerPixel * 0.9
@@ -608,8 +672,13 @@ fun OpenStreetMapComponent(
                     cameraZoom < 13.5 -> 3
                     else -> 1
                 }
+                val projected = mutableListOf<Triple<AdminBoundaryPolygon, androidx.compose.ui.graphics.Path, Boolean>>()
                 cicomPolygons.forEach { poly ->
-                    if (!poly.mayBeVisible(cameraLat, cameraLon, halfSpan)) return@forEach
+                    val focused = focusedCicomNumber != null &&
+                        poly.cicomNumber == focusedCicomNumber
+                    if (!focused && !poly.mayBeVisible(cameraLat, cameraLon, halfSpan)) {
+                        return@forEach
+                    }
                     val path = androidx.compose.ui.graphics.Path()
                     val last = poly.points.size - 1
                     var started = false
@@ -623,18 +692,59 @@ fun OpenStreetMapComponent(
                         else path.lineTo(pt.x, pt.y)
                     }
                     path.close()
-                    drawPath(path, color = poly.color.copy(alpha = 0.10f))
-                    drawPath(path, color = poly.color.copy(alpha = 0.75f), style = Stroke(width = 2.5f))
-                    if (cameraZoom >= 13.0 && poly.label.isNotBlank()) {
-                        val center = WebMercatorMath.latLonToScreen(
-                            (poly.minLat + poly.maxLat) / 2.0, (poly.minLon + poly.maxLon) / 2.0,
-                            cx, cy, cameraLat, cameraLon, cameraZoom, cameraBearing.toDouble()
-                        )
-                        if (center.x in 0f..size.width && center.y in 0f..size.height) {
-                            drawIntoCanvas { canvas ->
-                                canvas.nativeCanvas.drawText(
-                                    poly.label, center.x, center.y, areaLabelPaint)
+                    projected.add(Triple(poly, path, focused))
+                }
+                projected.filter { !it.third }.forEach { (poly, path, _) ->
+                    if (focusedCicomNumber == null) {
+                        drawPath(path, color = poly.color.copy(alpha = 0.10f))
+                        drawPath(path, color = poly.color.copy(alpha = 0.75f), style = Stroke(width = 2.5f))
+                    } else {
+                        drawPath(path, color = poly.color.copy(alpha = 0.03f))
+                        drawPath(path, color = poly.color.copy(alpha = 0.22f), style = Stroke(width = 1.5f))
+                    }
+                }
+                if (CicomMapSelection.isManual(cicomSelection) &&
+                    projected.any { it.third }
+                ) {
+                    val mask = androidx.compose.ui.graphics.Path()
+                    mask.addRect(
+                        androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height)
+                    )
+                    projected.filter { it.third }.forEach { mask.addPath(it.second) }
+                    mask.fillType = PathFillType.EvenOdd
+                    drawPath(mask, color = Color(0xFF0B1622).copy(alpha = 0.58f))
+                }
+                projected.filter { it.third }.forEach { (_, path, _) ->
+                    drawPath(
+                        path,
+                        color = Color(0xFFF59E0B).copy(
+                            // Manual pick gets the full Cicom fill; the
+                            // automatic highlight stays lighter over streets.
+                            alpha = if (CicomMapSelection.isManual(cicomSelection)) {
+                                0.28f
+                            } else {
+                                0.16f
                             }
+                        )
+                    )
+                    drawPath(
+                        path,
+                        color = Color(0xFFFBBF24).copy(alpha = 0.95f),
+                        style = Stroke(width = 5f)
+                    )
+                }
+                projected.forEach { (poly, _, focused) ->
+                    val labelZoom = if (focusedCicomNumber == null) 13.0 else 12.0
+                    if (cameraZoom < labelZoom || poly.label.isBlank()) return@forEach
+                    if (focusedCicomNumber != null && !focused) return@forEach
+                    val center = WebMercatorMath.latLonToScreen(
+                        (poly.minLat + poly.maxLat) / 2.0, (poly.minLon + poly.maxLon) / 2.0,
+                        cx, cy, cameraLat, cameraLon, cameraZoom, cameraBearing.toDouble()
+                    )
+                    if (center.x in 0f..size.width && center.y in 0f..size.height) {
+                        drawIntoCanvas { canvas ->
+                            canvas.nativeCanvas.drawText(
+                                poly.label, center.x, center.y, areaLabelPaint)
                         }
                     }
                 }
@@ -877,6 +987,108 @@ fun OpenStreetMapComponent(
         // Keep the two controls ABOVE the lower street/navigation cards,
         // including on shorter screens. Center-right is deliberately independent
         // of the variable-height search bar and Android bottom system bar.
+        if (showMapControls && !navigating) Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(
+                    start = 14.dp,
+                    top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() +
+                        125.dp
+                )
+        ) {
+            Surface(
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                color = Color(0xF0081A30),
+                border = BorderStroke(
+                    1.dp,
+                    if (focusedCicomNumber != null) {
+                        Color(0xFFFBBF24).copy(alpha = 0.85f)
+                    } else {
+                        Color.White.copy(alpha = 0.13f)
+                    }
+                ),
+                shadowElevation = 8.dp,
+                modifier = Modifier.clickable { cicomMenuExpanded = true }
+                    .testTag("cicom_selector_chip")
+            ) {
+                Text(
+                    text = when {
+                        cicomSelection == CicomMapSelection.OFF -> "CICOM desligada ▾"
+                        cicomSelection == CicomMapSelection.ALL -> "Todas as CICOMs ▾"
+                        CicomMapSelection.isManual(cicomSelection) ->
+                            "${cicomSelection}ª CICOM ▾"
+                        currentCicomNumber != null ->
+                            "${currentCicomNumber}ª CICOM · você está aqui ▾"
+                        else -> "CICOM automática ▾"
+                    },
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = cicomMenuExpanded,
+                onDismissRequest = { cicomMenuExpanded = false },
+                modifier = Modifier.heightIn(max = 480.dp)
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (cicomSelection == CicomMapSelection.AUTO) {
+                                "✓ Automática · onde estou"
+                            } else {
+                                "Automática · onde estou"
+                            }
+                        )
+                    },
+                    onClick = { selectCicom(CicomMapSelection.AUTO) },
+                    modifier = Modifier.testTag("cicom_select_auto")
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (cicomSelection == CicomMapSelection.ALL) {
+                                "✓ Todas as áreas"
+                            } else {
+                                "Todas as áreas"
+                            }
+                        )
+                    },
+                    onClick = { selectCicom(CicomMapSelection.ALL) }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (cicomSelection == CicomMapSelection.OFF) {
+                                "✓ Desligado"
+                            } else {
+                                "Desligado"
+                            }
+                        )
+                    },
+                    onClick = { selectCicom(CicomMapSelection.OFF) }
+                )
+                HorizontalDivider()
+                CicomMapSelection.numbers.forEach { number ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                buildString {
+                                    if (cicomSelection == number.toString()) append("✓ ")
+                                    append("${number}ª CICOM")
+                                    if (number == currentCicomNumber) {
+                                        append(" · você está aqui")
+                                    }
+                                }
+                            )
+                        },
+                        onClick = { selectCicom(number.toString()) },
+                        modifier = Modifier.testTag("cicom_select_$number")
+                    )
+                }
+            }
+        }
+
         if (showMapControls) Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -951,18 +1163,12 @@ fun OpenStreetMapComponent(
                         modifier = Modifier.testTag("map_admin_boundaries_toggle")
                     )
                     DropdownMenuItem(
-                        text = {
-                            Text(
-                                if (showCicomAreas) "✓ Áreas de CICOM"
-                                else "Áreas de CICOM"
-                            )
-                        },
+                        text = { Text("Selecionar CICOM…") },
                         onClick = {
-                            showCicomAreas = !showCicomAreas
-                            prefs.edit().putBoolean("map_cicom_areas", showCicomAreas).apply()
                             styleMenuExpanded = false
+                            cicomMenuExpanded = true
                         },
-                        modifier = Modifier.testTag("map_cicom_areas_toggle")
+                        modifier = Modifier.testTag("map_cicom_selector_item")
                     )
                     HorizontalDivider()
                     DropdownMenuItem(
@@ -1394,7 +1600,8 @@ internal class OsmTileRepository(
 private data class AdminBoundaryPolygon(
     val color: Color,
     val points: List<Pair<Double, Double>>,
-    val label: String = ""
+    val label: String = "",
+    val cicomNumber: Int? = null
 ) {
     val minLat = points.minOf { it.first }
     val maxLat = points.maxOf { it.first }
@@ -1427,7 +1634,9 @@ private fun loadAdminBoundaries(
             val feat = features.optJSONObject(i) ?: continue
             val props = feat.optJSONObject("properties")
             val colorHex = props?.optString("color", "#20DDC3").orEmpty()
-            val label = labelOf(props?.optString("name").orEmpty())
+            val name = props?.optString("name").orEmpty()
+            val label = labelOf(name)
+            val cicomNumber = CicomMapSelection.numberFromName(name)
             val parsedColor = runCatching {
                 Color(android.graphics.Color.parseColor(colorHex))
             }.getOrDefault(Color(0xFF20DDC3))
@@ -1441,7 +1650,7 @@ private fun loadAdminBoundaries(
                     val pair = ring.optJSONArray(j) ?: continue
                     pts.add(pair.optDouble(1) to pair.optDouble(0))
                 }
-                if (pts.size >= 3) result.add(AdminBoundaryPolygon(parsedColor, pts, label))
+                if (pts.size >= 3) result.add(AdminBoundaryPolygon(parsedColor, pts, label, cicomNumber))
             } else if (type == "MultiPolygon") {
                 for (p in 0 until coords.length()) {
                     val poly = coords.optJSONArray(p) ?: continue
@@ -1451,7 +1660,7 @@ private fun loadAdminBoundaries(
                         val pair = ring.optJSONArray(j) ?: continue
                         pts.add(pair.optDouble(1) to pair.optDouble(0))
                     }
-                    if (pts.size >= 3) result.add(AdminBoundaryPolygon(parsedColor, pts, label))
+                    if (pts.size >= 3) result.add(AdminBoundaryPolygon(parsedColor, pts, label, cicomNumber))
                 }
             }
         }

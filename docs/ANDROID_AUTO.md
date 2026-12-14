@@ -13,3 +13,7 @@ Durante uma rota ativa, NavigationTemplate renderiza tiles reais, posição e ge
 - Próxima etapa: manobras estruturadas, câmera adaptativa, modo noturno, simulação de homologação, teste DHU e critérios de qualidade para navegação.
 
 Referências: https://developer.android.com/training/cars/apps/navigation e https://developer.android.com/training/cars/testing.
+
+## Seletor de CICOM no mapa
+
+No celular, o mapa tem seletor de CICOM com a mesma dinâmica do projeto Cicom: automática (destaca a CICOM onde o motorista está, sem máscara), manual de 1ª a 30ª (área em âmbar, máscara escura fora dela e zoom enquadrado), todas as áreas ou desligado. A seleção fica salva no aparelho. A superfície do Android Auto ainda não desenha os polígonos de CICOM — ela projeta tiles, posição e rota; levar o destaque da CICOM atual/selecionada para o painel é a próxima etapa dessa frente.
