@@ -43,6 +43,12 @@ android {
 
     buildTypes {
         release {
+            // Internal App Sharing / internal testing builds may reuse the
+            // persistent development key when CI asks for it explicitly.
+            // A public Play release must use a real upload key instead.
+            if (providers.gradleProperty("viavoxReleaseWithDebugKey").orNull == "true") {
+                signingConfig = signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
