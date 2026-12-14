@@ -15,7 +15,11 @@ data class ActiveNavigationState(
     val metersToStep: Double = 0.0,
     val metersRemaining: Double = 0.0,
     val rerouting: Boolean = false,
-    val status: String = ""
+    val status: String = "",
+    val maneuverType: String = "",
+    val maneuverModifier: String = "",
+    val roadName: String = "",
+    val roundaboutExit: Int = 0
 )
 
 object ActiveNavigationRepository {
@@ -121,7 +125,11 @@ class NavigationSessionEngine(
                 navigating = true,route = route,
                 instruction = instruction,metersToStep = meters,
                 metersRemaining = fix.metersRemaining,
-                status = if (reroute) "Recalculando rota" else "Navegação ativa"
+                status = if (reroute) "Recalculando rota" else "Navegação ativa",
+                maneuverType = route.steps.getOrNull(index)?.maneuverType.orEmpty(),
+                maneuverModifier = route.steps.getOrNull(index)?.maneuverModifier.orEmpty(),
+                roadName = route.steps.getOrNull(index)?.roadName.orEmpty(),
+                roundaboutExit = route.steps.getOrNull(index)?.roundaboutExit ?: 0
             ),
             speech = voices,requestReroute = reroute
         )

@@ -45,6 +45,10 @@ class NavigationSessionStore(context: Context) {
                         put("lon",step.longitude)
                         put("instruction",step.instruction)
                         put("distance",step.distanceMeters)
+                        put("maneuverType",step.maneuverType)
+                        put("maneuverModifier",step.maneuverModifier)
+                        put("roadName",step.roadName)
+                        put("roundaboutExit",step.roundaboutExit)
                     })
                 }
             })
@@ -76,7 +80,11 @@ class NavigationSessionStore(context: Context) {
                     val entry = items.getJSONObject(i)
                     RouteStep(
                         entry.getDouble("lat"),entry.getDouble("lon"),
-                        entry.getString("instruction"),entry.getDouble("distance")
+                        entry.getString("instruction"),entry.getDouble("distance"),
+                        maneuverType = entry.optString("maneuverType"),
+                        maneuverModifier = entry.optString("maneuverModifier"),
+                        roadName = entry.optString("roadName"),
+                        roundaboutExit = entry.optInt("roundaboutExit", 0)
                     )
                 }
             }

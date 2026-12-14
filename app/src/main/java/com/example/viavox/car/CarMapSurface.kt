@@ -1,6 +1,9 @@
 package com.example.viavox.car
 
 import android.content.Context
+import android.content.res.Configuration
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -11,7 +14,10 @@ import android.util.Log
 import android.view.Surface
 import androidx.car.app.SurfaceCallback
 import androidx.car.app.SurfaceContainer
+import com.example.viavox.data.CicomArea
+import com.example.viavox.data.CicomAreas
 import com.example.viavox.data.TrackingRepository
+import com.example.viavox.ui.components.CicomMapSelection
 import com.example.viavox.service.ActiveNavigationRepository
 import com.example.viavox.ui.components.MapTileSourcePolicy
 import com.example.viavox.ui.components.OsmTileRepository
@@ -24,10 +30,26 @@ internal class CarMapSurface(context: Context, private val scope: CoroutineScope
     private var visible = Rect()
     private var stable = Rect()
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val nightTilePaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        // Same local night filter the phone map uses when no CARTO key is
+        // configured: invert the light OSM tiles instead of a dark layer.
+        colorFilter = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
+            -0.70f, 0f, 0f, 0f, 204f,
+            0f, -0.70f, 0f, 0f, 206f,
+            0f, 0f, -0.70f, 0f, 215f,
+            0f, 0f, 0f, 1f, 0f
+        )))
+    }
+    private val appContext = context.applicationContext
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val cartoKey = context.getSharedPreferences("viavox_prefs", Context.MODE_PRIVATE)
         .getString("carto_basemaps_key", "").orEmpty()
     private val tiles = OsmTileRepository(context.applicationContext, { render() }, { render() })
+
+    /** CICOM pinned when the car session opened; drawn highlighted with a mask. */
+    var cicomAreas: List<CicomArea> = emptyList()
+    var pinnedCicom: Int? = null
+    var driverOutsidePinned: Boolean = false
 
     override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
         val newSurface = surfaceContainer.surface
@@ -72,8 +94,18 @@ internal class CarMapSurface(context: Context, private val scope: CoroutineScope
         }
     }
 
+    private fun isDarkNow(): Boolean {
+        val hostNight = (appContext.resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val now = java.time.LocalTime.now()
+        return CarNightModePolicy.isDark(hostNight, now.hour, now.minute)
+    }
+
     private fun draw(canvas: Canvas) {
-        canvas.drawColor(Color.rgb(230, 235, 237))
+        val dark = isDarkNow()
+        canvas.drawColor(
+            if (dark) Color.rgb(14, 27, 42) else Color.rgb(230, 235, 237)
+        )
         val bounds = Rect(0, 0, canvas.width, canvas.height)
         val usable = Rect(if (!stable.isEmpty) stable else if (!visible.isEmpty) visible else bounds)
         if (!usable.intersect(bounds)) usable.set(bounds)
@@ -83,7 +115,15 @@ internal class CarMapSurface(context: Context, private val scope: CoroutineScope
             label(canvas, "Aguardando GPS preciso", usable.left + 12f, usable.centerY().toFloat())
             return
         }
-        val zoom = 16
+        // Idle, frame the pinned CICOM so its boundary stays on screen;
+        // during a route keep the closer navigation zoom.
+        val pinnedSpan = pinnedCicom?.let { CicomAreas.spanOf(cicomAreas, it) }
+        val zoom = if (!nav.navigating && pinnedSpan != null) {
+            CicomMapSelection.fitZoom(pinnedSpan.first, pinnedSpan.second)
+                .toInt().coerceIn(12, 15)
+        } else {
+            16
+        }
         val count = 1 shl zoom
         val world = 256.0 * count
         val cx = x(gps.longitude, world)
@@ -100,14 +140,17 @@ internal class CarMapSurface(context: Context, private val scope: CoroutineScope
             val top = (ty * 256.0 + originY).toFloat()
             val dest = RectF(left, top, left + 256f, top + 256f)
             val wrapped = Math.floorMod(tx, count)
-            val bitmap = tiles.getTileOrRequest("light", zoom, wrapped, ty, scope)
-            if (bitmap != null) canvas.drawBitmap(bitmap, null, dest, bitmapPaint)
+            val style = if (dark) "dark" else "light"
+            val tilePaint = if (dark && cartoKey.isBlank()) nightTilePaint else bitmapPaint
+            val bitmap = tiles.getTileOrRequest(style, zoom, wrapped, ty, scope)
+            if (bitmap != null) canvas.drawBitmap(bitmap, null, dest, tilePaint)
             else {
-                val parent = tiles.findParentTile("light", zoom, wrapped, ty)
-                if (parent != null) canvas.drawBitmap(parent.bitmap, parent.srcRect, dest, bitmapPaint)
+                val parent = tiles.findParentTile(style, zoom, wrapped, ty)
+                if (parent != null) canvas.drawBitmap(parent.bitmap, parent.srcRect, dest, tilePaint)
                 else missing = true
             }
         }
+        drawPinnedCicom(canvas, usable, originX, originY, world)
         if (nav.navigating && !nav.rerouting) {
             val path = Path()
             var connected = false
@@ -140,6 +183,58 @@ internal class CarMapSurface(context: Context, private val scope: CoroutineScope
         if (missing) label(canvas, "Carregando mapa", usable.left + 12f, usable.top + 24f)
         label(canvas, MapTileSourcePolicy.attribution(cartoKey), usable.left + 8f,
             usable.bottom - 8f)
+    }
+
+    /**
+     * The pinned CICOM in evidence, same dynamics as the phone selector and
+     * the Cicom project: amber sectors, dark mask over everything outside.
+     * The border turns red once the driver has left the area.
+     */
+    private fun drawPinnedCicom(
+        canvas: Canvas, usable: Rect, originX: Double, originY: Double, world: Double
+    ) {
+        val pinned = pinnedCicom ?: return
+        val own = CicomAreas.areasOf(cicomAreas, pinned)
+        if (own.isEmpty()) return
+        val paths = own.map { area ->
+            Path().apply {
+                area.points.forEachIndexed { index, (lat, lon) ->
+                    val px = (originX + x(lon, world)).toFloat()
+                    val py = (originY + y(lat, world)).toFloat()
+                    if (index == 0) moveTo(px, py) else lineTo(px, py)
+                }
+                close()
+            }
+        }
+        val mask = Path().apply {
+            fillType = Path.FillType.EVEN_ODD
+            addRect(
+                0f, 0f, canvas.width.toFloat(), canvas.height.toFloat(),
+                Path.Direction.CW
+            )
+            paths.forEach { addPath(it) }
+        }
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(120, 11, 22, 34)
+        canvas.drawPath(mask, paint)
+        paint.color = Color.argb(64, 245, 158, 11)
+        paths.forEach { canvas.drawPath(it, paint) }
+        paint.style = Paint.Style.STROKE
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.strokeWidth = 5f
+        paint.color = if (driverOutsidePinned) {
+            Color.rgb(239, 68, 68)
+        } else {
+            Color.rgb(251, 191, 36)
+        }
+        paths.forEach { canvas.drawPath(it, paint) }
+        val centerLat = (own.maxOf { it.maxLat } + own.minOf { it.minLat }) / 2.0
+        val centerLon = (own.maxOf { it.maxLon } + own.minOf { it.minLon }) / 2.0
+        val labelX = (originX + x(centerLon, world)).toFloat()
+            .coerceIn(usable.left + 8f, usable.right - 110f)
+        val labelY = (originY + y(centerLat, world)).toFloat()
+            .coerceIn(usable.top + 28f, usable.bottom - 28f)
+        label(canvas, "${pinned}ª CICOM", labelX, labelY)
     }
 
     private fun label(canvas: Canvas, text: String, x: Float, baseline: Float) {

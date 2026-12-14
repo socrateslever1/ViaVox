@@ -113,6 +113,10 @@ class ViaVoxHistoryDatabase(context: Context) :
                         put("lon",step.longitude)
                         put("instruction",step.instruction)
                         put("distance",step.distanceMeters)
+                        put("maneuverType",step.maneuverType)
+                        put("maneuverModifier",step.maneuverModifier)
+                        put("roadName",step.roadName)
+                        put("roundaboutExit",step.roundaboutExit)
                     })
                 }
             })
@@ -141,7 +145,11 @@ class ViaVoxHistoryDatabase(context: Context) :
                     val steps = (0 until stepArray.length()).map { i ->
                         val step = stepArray.getJSONObject(i)
                         RouteStep(step.getDouble("lat"),step.getDouble("lon"),
-                            step.getString("instruction"),step.getDouble("distance"))
+                            step.getString("instruction"),step.getDouble("distance"),
+                            maneuverType = step.optString("maneuverType"),
+                            maneuverModifier = step.optString("maneuverModifier"),
+                            roadName = step.optString("roadName"),
+                            roundaboutExit = step.optInt("roundaboutExit", 0))
                     }
                     routes += StoredRoute(cursor.getLong(0),cursor.getString(1),cursor.getLong(3),
                         NavigationRoute(
