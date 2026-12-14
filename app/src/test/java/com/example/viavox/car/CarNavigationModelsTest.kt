@@ -47,6 +47,17 @@ class CarNavigationModelsTest {
         assertFalse(CarNightModePolicy.isDark(false, 18, 29))
         assertFalse(CarNightModePolicy.isDark(false, 5, 30))
     }
+    @Test fun carCameraAdaptsToSpeedAndArea() {
+        assertEquals(17, CarCameraPolicy.zoomFor(true, 20f, null))
+        assertEquals(16, CarCameraPolicy.zoomFor(true, 50f, null))
+        assertEquals(15, CarCameraPolicy.zoomFor(true, 85f, null))
+        assertEquals(16, CarCameraPolicy.zoomFor(false, 0f, null))
+        val areaZoom = CarCameraPolicy.zoomFor(false, 0f, 0.04 to 0.03)
+        assertTrue(areaZoom in 12..15)
+        assertEquals(0.0, CarCameraPolicy.lookAheadMeters(50f, false), 0.001)
+        assertEquals(0.0, CarCameraPolicy.lookAheadMeters(3f, true), 0.001)
+        assertTrue(CarCameraPolicy.lookAheadMeters(60f, true) > 150.0)
+    }
     @Test fun mapRequiresUsableLocation() {
         assertFalse(CarNavigationModels.hasUsableFix(TrackingState()))
         assertFalse(CarNavigationModels.hasUsableFix(TrackingState(

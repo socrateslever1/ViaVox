@@ -17,7 +17,7 @@ import androidx.car.app.SurfaceContainer
 import com.example.viavox.data.CicomArea
 import com.example.viavox.data.CicomAreas
 import com.example.viavox.data.TrackingRepository
-import com.example.viavox.ui.components.CicomMapSelection
+import com.example.viavox.model.NavigationCameraMath
 import com.example.viavox.service.ActiveNavigationRepository
 import com.example.viavox.ui.components.MapTileSourcePolicy
 import com.example.viavox.ui.components.OsmTileRepository
@@ -116,18 +116,26 @@ internal class CarMapSurface(context: Context, private val scope: CoroutineScope
             return
         }
         // Idle, frame the pinned CICOM so its boundary stays on screen;
-        // during a route keep the closer navigation zoom.
+        // on a route, zoom opens with speed and the camera looks ahead
+        // along the course so more of the road ahead is visible.
         val pinnedSpan = pinnedCicom?.let { CicomAreas.spanOf(cicomAreas, it) }
-        val zoom = if (!nav.navigating && pinnedSpan != null) {
-            CicomMapSelection.fitZoom(pinnedSpan.first, pinnedSpan.second)
-                .toInt().coerceIn(12, 15)
-        } else {
-            16
-        }
+        val zoom = CarCameraPolicy.zoomFor(nav.navigating, gps.speedKmh, pinnedSpan)
         val count = 1 shl zoom
         val world = 256.0 * count
-        val cx = x(gps.longitude, world)
-        val cy = y(gps.latitude, world)
+        val lookAhead = if (nav.navigating) {
+            CarCameraPolicy.lookAheadMeters(gps.speedKmh, gps.hasBearing)
+        } else {
+            0.0
+        }
+        val (centerLat, centerLon) = if (lookAhead > 0.0) {
+            NavigationCameraMath.cameraTarget(
+                gps.latitude, gps.longitude, gps.bearing.toDouble(), lookAhead
+            )
+        } else {
+            gps.latitude to gps.longitude
+        }
+        val cx = x(centerLon, world)
+        val cy = y(centerLat, world)
         val originX = usable.exactCenterX().toDouble() - cx
         val originY = usable.exactCenterY().toDouble() - cy
         val minX = floor(-originX / 256).toInt()
@@ -158,8 +166,7 @@ internal class CarMapSurface(context: Context, private val scope: CoroutineScope
                 if (lat !in -90.0..90.0 || lon !in -180.0..180.0) {
                     connected = false
                 } else {
-                    val dx = wrapDelta(x(lon, world) - cx, world)
-                    val px = (usable.exactCenterX() + dx).toFloat()
+                    val px = (originX + x(lon, world)).toFloat()
                     val py = (originY + y(lat, world)).toFloat()
                     if (connected) path.lineTo(px, py) else path.moveTo(px, py)
                     connected = true
@@ -175,11 +182,13 @@ internal class CarMapSurface(context: Context, private val scope: CoroutineScope
             paint.color = Color.rgb(25, 95, 210)
             canvas.drawPath(path, paint)
         }
+        val driverX = (originX + x(gps.longitude, world)).toFloat()
+        val driverY = (originY + y(gps.latitude, world)).toFloat()
         paint.style = Paint.Style.FILL
         paint.color = Color.WHITE
-        canvas.drawCircle(usable.exactCenterX(), usable.exactCenterY(), 12f, paint)
+        canvas.drawCircle(driverX, driverY, 12f, paint)
         paint.color = Color.rgb(18, 101, 220)
-        canvas.drawCircle(usable.exactCenterX(), usable.exactCenterY(), 8f, paint)
+        canvas.drawCircle(driverX, driverY, 8f, paint)
         if (missing) label(canvas, "Carregando mapa", usable.left + 12f, usable.top + 24f)
         label(canvas, MapTileSourcePolicy.attribution(cartoKey), usable.left + 8f,
             usable.bottom - 8f)
@@ -251,6 +260,4 @@ internal class CarMapSurface(context: Context, private val scope: CoroutineScope
         val rad = Math.toRadians(lat.coerceIn(-85.05112878, 85.05112878))
         return (1 - ln(tan(rad) + 1 / cos(rad)) / Math.PI) / 2 * world
     }
-    private fun wrapDelta(delta: Double, world: Double) =
-        ((delta + world / 2) % world + world) % world - world / 2
 }
