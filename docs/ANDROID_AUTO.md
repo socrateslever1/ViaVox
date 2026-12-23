@@ -18,7 +18,7 @@ Referências: https://developer.android.com/training/cars/apps/navigation e http
 
 No celular, o mapa tem seletor de CICOM com a mesma dinâmica do projeto Cicom: automática (destaca a CICOM onde o motorista está, sem máscara), manual de 1ª a 30ª (área em âmbar, máscara escura fora dela e zoom enquadrado), todas as áreas ou desligado. A seleção fica salva no aparelho.
 
-No Android Auto, a tela inicial abre direto no mapa (MapWithContentTemplate em hosts Car API 7+; hosts antigos mantêm o painel) com a CICOM onde o motorista está fixada: setores em âmbar, máscara escura fora da área e zoom enquadrado nela. Ao sair da área fixada — 3 correções de GPS consecutivas fora dela, para não disparar com oscilação na divisa — o app avisa por voz e na tela, dizendo a CICOM atual; a borda fica vermelha até voltar, e o retorno também é avisado. O botão "Fixar CICOM atual" move a área fixada para onde o motorista está. Durante rota ativa o zoom volta ao de navegação, mantendo o destaque da área.
+No Android Auto, a tela inicial abre direto no mapa (MapWithContentTemplate em hosts Car API 7+; NavigationTemplate em hosts Car API 2–6, como multimídias e Open Headunit; só hosts Car API 1, sem mapa de navegação, mantêm o painel) com a CICOM onde o motorista está fixada: setores em âmbar, máscara escura fora da área e zoom enquadrado nela. Ao sair da área fixada — 3 correções de GPS consecutivas fora dela, para não disparar com oscilação na divisa — o app avisa por voz e na tela, dizendo a CICOM atual; a borda fica vermelha até voltar, e o retorno também é avisado. O botão "Fixar CICOM atual" move a área fixada para onde o motorista está. Durante rota ativa o zoom volta ao de navegação, mantendo o destaque da área.
 
 ## Fazer o ViaVox aparecer no carro real
 

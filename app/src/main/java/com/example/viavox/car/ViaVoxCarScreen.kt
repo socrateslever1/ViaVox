@@ -14,6 +14,7 @@ import androidx.car.app.model.PaneTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.MapWithContentTemplate
+import androidx.car.app.navigation.model.MessageInfo
 import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.car.app.navigation.model.RoutingInfo
 import androidx.core.content.ContextCompat
@@ -125,25 +126,41 @@ internal class ViaVoxCarScreen(context: CarContext) : Screen(context) {
                     invalidate()
                 }.build())
         }
+        if (CarHomeTemplatePolicy.forApiLevel(carContext.carAppApiLevel) ==
+                CarHomeTemplatePolicy.HomeTemplate.NAVIGATION_MAP &&
+            !TrackingRepository.state.value.isActive) {
+            actions.addAction(Action.Builder().setTitle("Localizar")
+                .setOnClickListener { locate() }.build())
+        }
         actions
             .addAction(Action.Builder().setIcon(CarIcon.Builder(
                 IconCompat.createWithResource(carContext, android.R.drawable.ic_menu_more)
             ).build()).setOnClickListener {
                 screenManager.push(CarControlsScreen(carContext))
             }.build())
-        val content = PaneTemplate.Builder(pane.build()).setTitle("ViaVox")
-            .setHeaderAction(Action.APP_ICON).build()
-        // Open straight on the map of the pinned CICOM when the host
-        // supports it (Car API 7+); older hosts keep the pane dashboard.
-        return if (carContext.carAppApiLevel >= 7) {
-            MapWithContentTemplate.Builder()
-                .setContentTemplate(content)
-                .setActionStrip(actions.build())
-                .build()
-        } else {
-            PaneTemplate.Builder(pane.build()).setTitle("ViaVox")
-                .setHeaderAction(Action.APP_ICON)
-                .setActionStrip(actions.build()).build()
+        // Open straight on the map of the pinned CICOM at every host level
+        // that can render one: MapWithContentTemplate on Car API 7+,
+        // NavigationTemplate (same map surface, free-drive) on Car API 2-6.
+        // Only Car API 1 hosts, which cannot render the navigation map,
+        // keep the pane dashboard.
+        return when (CarHomeTemplatePolicy.forApiLevel(carContext.carAppApiLevel)) {
+            CarHomeTemplatePolicy.HomeTemplate.MAP_WITH_CONTENT ->
+                MapWithContentTemplate.Builder()
+                    .setContentTemplate(PaneTemplate.Builder(pane.build())
+                        .setTitle("ViaVox").setHeaderAction(Action.APP_ICON).build())
+                    .setActionStrip(actions.build())
+                    .build()
+            CarHomeTemplatePolicy.HomeTemplate.NAVIGATION_MAP ->
+                NavigationTemplate.Builder()
+                    .setNavigationInfo(MessageInfo.Builder(cicomStatusText())
+                        .setText("${dashboard.position.take(120)} · ${dashboard.speed}")
+                        .build())
+                    .setActionStrip(actions.build())
+                    .build()
+            CarHomeTemplatePolicy.HomeTemplate.PANE ->
+                PaneTemplate.Builder(pane.build()).setTitle("ViaVox")
+                    .setHeaderAction(Action.APP_ICON)
+                    .setActionStrip(actions.build()).build()
         }
     }
 
